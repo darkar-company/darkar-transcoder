@@ -1,0 +1,45 @@
+name: Procesar video Darkar
+
+on:
+  repository_dispatch:
+    types: [darkar-transcode]
+
+jobs:
+  transcode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      KEY: ${{ github.event.client_payload.key }}
+      SOURCE_URL: ${{ github.event.client_payload.source_url }}
+      RESULT_URL: ${{ github.event.client_payload.result_url }}
+      CALLBACK_URL: ${{ github.event.client_payload.callback_url }}
+      CALLBACK_TOKEN: ${{ github.event.client_payload.callback_token }}
+    steps:
+      - name: Ocultar links temporales
+        run: |
+          echo "::add-mask::$CALLBACK_TOKEN"
+          echo "::add-mask::$SOURCE_URL"
+          echo "::add-mask::$RESULT_URL"
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: backend/scripts
+      - name: Instalar ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Descargar el episodio
+        run: curl -fsSL "$SOURCE_URL" -o source.mp4
+      - name: Convertir a 3 calidades
+        run: |
+          pip install -q python-dotenv boto3
+          python backend/scripts/hls_publish.py source.mp4 "$KEY" --out out
+      - name: Entregar el resultado
+        run: |
+          tar -cf hls.tar -C out .
+          curl -fsS -X PUT --upload-file hls.tar "$RESULT_URL"
+      - name: Avisar que esta listo
+        if: success()
+        run: |
+          curl -fsS -X POST "$CALLBACK_URL" -H "Content-Type: application/json" -H "X-Callback-Token: $CALLBACK_TOKEN" -d "{\"key\":\"$KEY\",\"status\":\"ready\"}"
+      - name: Avisar que fallo
+        if: failure()
+        run: |
+          curl -fsS -X POST "$CALLBACK_URL" -H "Content-Type: application/json" -H "X-Callback-Token: $CALLBACK_TOKEN" -d "{\"key\":\"$KEY\",\"status\":\"error\",\"error\":\"Fallo el procesamiento en GitHub\"}"
